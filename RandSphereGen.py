@@ -1,319 +1,237 @@
-import bpy
-import bmesh
-import random
+"""Generate random non-overlapping ellipsoids in a box, record the volume
+fraction, cut the box with a thin slab and render the cross-section.
+
+Run headless (tested on Blender 5.3):
+    blender -b -P RandSphereGen.py -- --out pics --domain 2 --scale 0.1 1 --runs 50
+"""
+import argparse
+import os
+import sys
 from random import uniform
+
+import bmesh
+import bpy
 from mathutils import Vector
 
-class RandomSpheres():
-    
-         
-    def __init__(self, domain=1,scale = [1,1],initial_count=200):
-        
-        self.count = initial_count
-        self.spheres = []
-        self.context = bpy.context
-        self.scale= scale
+SPHERES = "Spheres"
+SLAB = "SectionSlab"
+RESOLUTION = 512
+
+
+def get_collection(name):
+    coll = bpy.data.collections.get(name)
+    if not coll:
+        coll = bpy.data.collections.new(name)
+        bpy.context.scene.collection.children.link(coll)
+    return coll
+
+
+def remove_object(name):
+    ob = bpy.data.objects.get(name)
+    if ob:
+        bpy.data.objects.remove(ob)
+
+
+class RandomSpheres:
+
+    def __init__(self, domain=1, scale=(1, 1), count=200, only_spheres=False):
         self.domain = domain
-        # set to Object mode and delete all the previous Spheres
-        try:
-            bpy.ops.object.mode_set(mode='OBJECT')
-        except RuntimeError:
-            print("OBJECT mode is already selected!")
-
-        self.scene = bpy.context.scene
-
-        for ob in self.scene.objects:
-            if ob.type == 'MESH':
-                ob.select = True
-            else: 
-                ob.select = False
-        bpy.ops.object.delete()
-        
-        #Add material if doesnt exist
-        mat = bpy.data.materials.get("randobjcol")
-        if not mat:
-            mat = bpy.data.materials.new("randobjcol")
-            mat.use_object_color = True
-        self.mat=mat  
-        #Creat bounding box if it doesnt exist
-        boundbox = bpy.data.objects.get("BoundBOX")
-        if not boundbox:
-            bpy.ops.mesh.primitive_cube_add()
-            boundbox = context.scene.objects.active
-            boundbox.name = "BoundBOX"
-            boundbox.draw_type = 'WIRE'
-            boundbox.hide_select = True
-            boundbox.location = (0, 0, 0)
-
-        if not self.scene.objects.get("BoundBOX"):
-            self.scene.objects.link(boundbox)
-        #Scale the Bounding box to the assigned domain size
-        boundbox.scale = self.domain * Vector((1, 1, 1))
-        
-    def random_sphere(self,sphere,only_spheres=False):
-        
-        # random scale and rotation for sphere based on settings
-        if only_spheres:
-            scale = uniform(self.scale[0] , self.scale[1]) * Vector((1, 1, 1))
-        else:
-            scale = Vector([uniform(self.scale[0], self.scale[1]) for c in "xyz"])
-        scale = Vector([min(s, self.domain) for s in scale])
-        dom = self.domain - max(scale) 
-        sphere.scale = scale
-        sphere.location = Vector([uniform(-dom, dom) for c in "xyz"])  
-          
-    def PopulateDomain(self, use_context_object = False,only_spheres = False):
-        
-        #populate the bounding box with spheres 
+        self.scale = scale
+        self.count = count
+        self.only_spheres = only_spheres
         self.spheres = []
-        obj = self.context.object
-        if use_context_object and obj:
-            sphere = obj
-        else:
-            bpy.ops.mesh.primitive_uv_sphere_add()
-            sphere = self.context.scene.objects.active
-            bpy.ops.object.shade_smooth()
-            self.scene.objects.unlink(sphere)
 
-            sphere.active_material = self.mat
+        # clear spheres from a previous run
+        self.collection = get_collection(SPHERES)
+        for ob in list(self.collection.objects):
+            bpy.data.objects.remove(ob)
 
-        for i in range(self.count):
-            self.spheres.append(sphere)
-            self.random_sphere(sphere,only_spheres)    
-            sphere = sphere.copy()
-            #self.context.scene.objects.link(sphere)  
-
-    def within_touch(self,s1, s2):
-        
-        #Check if the spheres are touching, if yes returns a vector to move away
-        def r(s):
-            return max(s.scale)
-
-        d = (s2.location - s1.location)
-        r1, r2 = r(s1), r(s2)
-        radsum = r(s1) + r(s2)
-        if d.length <= 0.0001:
-            return Vector((r1, r1, r1))
-            # same position    
-        elif d.length < radsum:
-            # return a vector to move away
-            d.length = radsum - d.length
-            return  -d
-        return Vector()
-
-    def checkbounds(self,sphere, fix):
-        
-        loc = sphere.location + fix
-        dm = max(sphere.scale)
-        _min = -self.domain + dm
-        _max =  self.domain - dm
-        for i, v in enumerate(loc):
-            if v < _min:
-                loc[i] = _min
-            if v > _max:
-                loc[i] = _max
-        return loc
-
-
-    def SphereAdjust(self,tries_per_sphere =250):
-        
-        
-        tries = 0
-        t_count = 0
-        r_count = 0
-        fix = Vector()
-        sphere = self.spheres.pop()
-        arranged_spheres = [sphere]
-        sphere = self.spheres.pop()
-
-        while sphere and tries < tries_per_sphere * self.count:
-            if t_count > 5 and abs(self.scale[0] - self.scale[1]) > 0.00001:
-                sphere.scale = Vector([max(s, self.scale[0]) for s in sphere.scale])        
-            touchers = [s for s in [self.within_touch(sphere, s) for s in arranged_spheres] if s.length > 0]
-            if len(touchers):
-                fix = Vector()
-                for v in touchers:
-                    fix += v
-                if (fix < 0.0001) or r_count > tries_per_sphere / 2:
-                    r_count = 0
-                    self.random_sphere(sphere)          
-                else:
-                    loc = self.checkbounds(sphere, fix)
-                    sphere.location = loc
-                    t_count += 1
-                    r_count += 1
-                    tries += 1
-            else:
-                t_count = 0
-                r_count = 0
-                arranged_spheres.append(sphere)
-                sphere =  self.spheres.pop() if len(self.spheres) else None
-
-        for s in arranged_spheres:
-            if not self.scene.objects.get(s.name):
-                self.scene.objects.link(s)
-        
-        self.spheres = arranged_spheres
-
-
-    def returnSpheres(self):
-        return self.spheres
-    
-    def VolumeFraction(self):
-        
-        
-        def get_vol_tri(tri):  
-            p0 = tri[0]
-            p1 = tri[1]
-            p2 = tri[2]
-            vcross = cross_product(p1,p2)
-            vdot = dot_product(p0, vcross)
-            vol = vdot/6
-            return vol
-
-
-        def cross_product(v0, v1):
-            x =   v0[1]*v1[2] - v0[2]*v1[1]
-            y = -(v0[0]*v1[2] - v0[2]*v1[0])
-            z =   v0[0]*v1[1] - v0[1]*v1[0]
-            return [x,y,z]
-
-
-        def dot_product(v0,v1):
-            vec = [v0[n]*v1[n] for n in range(len(v0))]
-            return sum(vec)
-
-        def fget_vol(ob):
-            obj = ob.data
-            if hasattr(obj, 'polygons'):
-            # if mesh not closed, don't calculate volume
-                if ob.is_open:
-                    return 'open mesh has no volume'
-                else:
-                    n_faces = len(obj.polygons)
-                    vol = 0
-                    for f in range(0, n_faces):
-                        n_vertices = len(obj.polygons[f].vertices[:])
-                        if n_vertices != 3:  # faces must be triangles
-                            for v in range(0, n_vertices):
-                                return 'highlight a subregion'
-                        tri = [0] * n_vertices
-                        for v in range(0, n_vertices):
-                            tri[v] = obj.vertices[obj.polygons[f].vertices[v]].co
-                        vol += get_vol_tri(tri)
-                    return vol
-            else:
-                return 'property not available'
-
-
-        def triangulate_object(obj):
-            mesh = obj.data
-            # Get a BMesh representation
+        # unit UV sphere mesh, shared by every ellipsoid
+        mesh = bpy.data.meshes.get("UnitSphere")
+        if not mesh:
+            mesh = bpy.data.meshes.new("UnitSphere")
             bm = bmesh.new()
-            bm.from_mesh(mesh)
-
-            bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method=0, ngon_method=0)
-
-            # Finish up, write the bmesh back to the mesh
+            bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1)
             bm.to_mesh(mesh)
             bm.free()
-            
-        vol=0.0
-        for ob in self.scene.objects:
-            if ob.type == 'MESH' and ob.name.startswith("Sphere"):
-                ob.select = True
-                triangulate_object(ob)
-                vol+=fget_vol(ob)*ob.scale[0]*ob.scale[1]*ob.scale[2]
-        
-        
-        return vol/(2*self.domain)**3
+        self.mesh = mesh
+
+        # wireframe box showing the domain (viewport only)
+        box = bpy.data.objects.get("BoundBOX")
+        if not box:
+            box_mesh = bpy.data.meshes.new("BoundBOX")
+            bm = bmesh.new()
+            bmesh.ops.create_cube(bm, size=2)
+            bm.to_mesh(box_mesh)
+            bm.free()
+            box = bpy.data.objects.new("BoundBOX", box_mesh)
+            box.display_type = 'WIRE'
+            box.hide_select = True
+            box.hide_render = True
+            bpy.context.scene.collection.objects.link(box)
+        box.scale = domain * Vector((1, 1, 1))
+
+    def random_sphere(self, sphere):
+        if self.only_spheres:
+            scale = uniform(*self.scale) * Vector((1, 1, 1))
+        else:
+            scale = Vector([uniform(*self.scale) for _ in "xyz"])
+        scale = Vector([min(s, self.domain) for s in scale])
+        dom = self.domain - max(scale)
+        sphere.scale = scale
+        sphere.location = Vector([uniform(-dom, dom) for _ in "xyz"])
+
+    def populate(self):
+        self.spheres = []
+        for i in range(self.count):
+            sphere = bpy.data.objects.new("Sphere", self.mesh)
+            self.random_sphere(sphere)
+            self.spheres.append(sphere)
+
+    def within_touch(self, s1, s2):
+        # bounding spheres overlap? return the vector that moves s1 clear of s2
+        r1, r2 = max(s1.scale), max(s2.scale)
+        d = s2.location - s1.location
+        if d.length <= 0.0001:  # same position
+            return Vector((r1, r1, r1))
+        if d.length < r1 + r2:
+            d.length = r1 + r2 - d.length
+            return -d
+        return Vector()
+
+    def checkbounds(self, sphere, fix):
+        loc = sphere.location + fix
+        lim = self.domain - max(sphere.scale)
+        return Vector([min(max(v, -lim), lim) for v in loc])
+
+    def adjust(self, tries_per_sphere=250):
+        tries = 0
+        r_count = 0
+        pending = self.spheres[::-1]
+        arranged = [pending.pop()] if pending else []
+        sphere = pending.pop() if pending else None
+
+        while sphere and tries < tries_per_sphere * self.count:
+            tries += 1
+            fix = Vector()
+            for other in arranged:
+                fix += self.within_touch(sphere, other)
+            if fix.length == 0:
+                arranged.append(sphere)
+                r_count = 0
+                sphere = pending.pop() if pending else None
+            elif fix.length < 0.0001 or r_count > tries_per_sphere / 2:
+                r_count = 0
+                self.random_sphere(sphere)
+            else:
+                sphere.location = self.checkbounds(sphere, fix)
+                r_count += 1
+
+        # spheres that never found a free spot are dropped
+        unplaced = ([sphere] if sphere else []) + pending
+        for s in unplaced:
+            bpy.data.objects.remove(s)
+        for s in arranged:
+            self.collection.objects.link(s)
+        self.spheres = arranged
+
+    def volume_fraction(self):
+        # mesh volume (not 4/3*pi*abc) so it matches the rendered geometry
+        bm = bmesh.new()
+        bm.from_mesh(self.mesh)
+        unit_vol = bm.calc_volume()
+        bm.free()
+        vol = sum(unit_vol * s.scale.x * s.scale.y * s.scale.z for s in self.spheres)
+        return vol / (2 * self.domain) ** 3
 
 
-class CamLight():
-    
-    def __init__(self,type,domain):
-        
-        def look_at(obj, point, loc):
-            
-            for ob in obj:
-                ob.location = loc
-                direction = point - loc
-                rot_quat = direction.to_track_quat('-Z', 'Y')
-                ob.rotation_euler = rot_quat.to_euler()
-                
-        if type=="3D":
-            loc = Vector([domain*4,domain*4,domain*4])
-            obj_camera = bpy.data.objects["Camera"]
-            obj_light = bpy.data.objects["Lamp"]
-            obj_camera.data.type = "PERSP"
-            obj_other = bpy.data.objects["BoundBOX"]
-            look_at([obj_camera,obj_light],obj_other.location,loc)
-        elif type=="2D":
-            loc = Vector([0,0,domain*5])
-            obj_camera = bpy.data.objects["Camera"]
-            obj_light = bpy.data.objects["Lamp"]
-            obj_camera.data.type = "ORTHO"
-            obj_camera.data.ortho_scale = domain*(11.0/3)
-            obj_other = bpy.data.objects["BoundBOX"]
-            look_at([obj_camera,obj_light],obj_other.location,loc)
+def setup_render(domain):
+    scene = bpy.context.scene
+    # anything already in the scene (e.g. the default cube) would occlude the slab
+    for ob in scene.objects:
+        ob.hide_render = True
+    cam = bpy.data.objects.get("SectionCam")
+    if not cam:
+        cam = bpy.data.objects.new("SectionCam", bpy.data.cameras.new("SectionCam"))
+        scene.collection.objects.link(cam)
+    cam.data.type = 'ORTHO'
+    cam.data.ortho_scale = 2 * domain  # box fills the frame exactly
+    cam.data.clip_end = 10 * domain
+    cam.location = (0, 0, 5 * domain)
+    cam.rotation_euler = (0, 0, 0)
+    scene.camera = cam
+
+    # flat white slab on a black background: black pixels = particle sections
+    scene.render.engine = 'BLENDER_WORKBENCH'
+    scene.display.shading.light = 'FLAT'
+    scene.display.shading.color_type = 'SINGLE'
+    scene.display.shading.single_color = (1, 1, 1)
+    scene.view_settings.view_transform = 'Standard'
+    if not scene.world:
+        scene.world = bpy.data.worlds.new("World")
+    scene.world.color = (0, 0, 0)
+    scene.render.resolution_x = scene.render.resolution_y = RESOLUTION
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = 'PNG'
 
 
-class _2Dproject():
-    
-    def __init__(self,domain):
-        
-        try:
-            bpy.data.objects['PLANE'].select = True
-            bpy.context.scene.objects.unlink(bpy.data.objects['2Dcutting'])
-            bpy.ops.object.delete() 
-        except KeyError:
-            pass
-        bpy.ops.mesh.primitive_plane_add()
-        self.plane = bpy.context.scene.objects.active
-        #self.plane.location = (0, 0, domain*(2*random.random() -1))
-        self.plane.location = (0, 0, random.gauss(0,domain*0.2))
-        self.plane.scale=domain*Vector((1,1,1))
-        mat = bpy.data.materials.get("planemat")
-        if not mat:
-            mat = bpy.data.materials.new("planemat")
-            bpy.data.materials["planemat"].diffuse_color=[0,0,0]
-        
-        self.plane.active_material= mat
-                
-    def intersect(self,spheres):
-        
-        for sphere in spheres:
-            bool = self.plane.modifiers.new(type="BOOLEAN",name="hatef")
-            bool.object = sphere
-            bool.operation = 'DIFFERENCE'
-            sphere.hide_render = True
-            
-           
+def make_section(domain, spheres_collection, z):
+    """Thin slab at height z with the spheres boolean-subtracted from it."""
+    remove_object(SLAB)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1)
+    mesh = bpy.data.meshes.new(SLAB)
+    bm.to_mesh(mesh)
+    bm.free()
+    slab = bpy.data.objects.new(SLAB, mesh)
+    slab.location = (0, 0, z)
+    slab.scale = (2 * domain, 2 * domain, domain * 1e-3)
+    bpy.context.scene.collection.objects.link(slab)
 
-def runOperation(domain,scale,n):
-    
-    volfrac=[]
-    for i in range(n):
-    
-        a=RandomSpheres(domain,scale)
-        CamLight("2D",domain)
-        a.PopulateDomain()
-        a.SphereAdjust()
-        b=_2Dproject(domain)
-        b.intersect(a.returnSpheres())
-        volfrac.append(a.VolumeFraction())
-        name = "/home/hatef/Desktop/PhD/Phase_01_imageProcessing/Test/pics/img"+str(i)
-        bpy.ops.render.render()
-        bpy.data.images['Render Result'].save_render(name)
-        print(str(100*i/float(n)) +"%")
+    mod = slab.modifiers.new(name="cut", type='BOOLEAN')
+    mod.operation = 'DIFFERENCE'
+    mod.operand_type = 'COLLECTION'
+    mod.collection = spheres_collection
+
+    # bake the boolean so the spheres can be hidden from the render
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    baked = bpy.data.meshes.new_from_object(slab.evaluated_get(depsgraph))
+    slab.modifiers.clear()
+    slab.data = baked
+    bpy.data.meshes.remove(mesh)
+    spheres_collection.hide_render = True
+    return slab
 
 
-    filename= "/home/hatef/Desktop/PhD/Phase_01_imageProcessing/Test/pics/volfrac"
-    with open(filename, 'w') as f:
-        for s in volfrac:
-            f.write(str(s) + '\n')    
-    print("100%")
-    print("Operation complete.")    
-    
+def run(out, domain, scale, runs, count, only_spheres):
+    os.makedirs(out, exist_ok=True)
+    setup_render(domain)
+    volfrac = []
+    for i in range(runs):
+        rs = RandomSpheres(domain, scale, count, only_spheres)
+        rs.populate()
+        rs.adjust()
+        rs.collection.hide_render = False
+        # uniform section height: area fraction == volume fraction only in expectation over the box
+        make_section(domain, rs.collection, uniform(-domain, domain))
+        volfrac.append(rs.volume_fraction())
+        bpy.context.scene.render.filepath = os.path.join(out, "img%d.png" % i)
+        bpy.ops.render.render(write_still=True)
+        print("%d/%d  spheres=%d  vf=%.4f" % (i + 1, runs, len(rs.spheres), volfrac[-1]))
 
-runOperation(2,[1,1],2)
+    with open(os.path.join(out, "volfrac"), "w") as f:
+        f.writelines("%r\n" % v for v in volfrac)
+    print("Operation complete.")
+
+
+if __name__ == "__main__":
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    p = argparse.ArgumentParser(prog="blender -b -P RandSphereGen.py --")
+    p.add_argument("--out", default="pics", help="output folder for images and volfrac")
+    p.add_argument("--domain", type=float, default=2, help="half-width of the box")
+    p.add_argument("--scale", type=float, nargs=2, default=[0.1, 1], help="min/max semi-axis")
+    p.add_argument("--runs", type=int, default=2)
+    p.add_argument("--count", type=int, default=200, help="ellipsoids to try to place")
+    p.add_argument("--only-spheres", action="store_true")
+    a = p.parse_args(argv)
+    run(a.out, a.domain, a.scale, a.runs, a.count, a.only_spheres)

@@ -1,70 +1,47 @@
+"""Compare area fraction in the rendered sections with the volume fraction
+written by RandSphereGen.py.
+
+    python AnalyzeImg.py pics
+"""
+import argparse
 import os
-import pylab
+
+import matplotlib.pyplot as plt
 import numpy as np
-import random
 from PIL import Image
-from scipy import ndimage
 
 
+def area_fraction(path, thresh=128):
+    # sections render black on a white slab
+    img = np.asarray(Image.open(path).convert("L"))
+    return np.mean(img < thresh)
 
 
-os.chdir("/home/hatef/Desktop/PhD/Phase_01_imageProcessing/RandomSpheres/pics_2_[0.1,1]")
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("folder", help="output folder of RandSphereGen.py")
+    folder = p.parse_args().folder
+
+    volfrac = np.loadtxt(os.path.join(folder, "volfrac"), ndmin=1)
+    areafrac = np.array([area_fraction(os.path.join(folder, "img%d.png" % i))
+                         for i in range(len(volfrac))])
+
+    error = 100 * np.abs(volfrac - areafrac) / volfrac
+    mean_error = 100 * abs(volfrac.mean() - areafrac.mean()) / volfrac.mean()
+    print("images: %d" % len(volfrac))
+    print("volume fraction: mean %.4f, sigma %.4f" % (volfrac.mean(), volfrac.std()))
+    print("area fraction:   mean %.4f, sigma %.4f" % (areafrac.mean(), areafrac.std()))
+    print("error of the means: %.2f%%" % mean_error)
+
+    plt.hist(error, bins=20, label="Error of the means: %.2f%%" % mean_error)
+    plt.xlabel("% error")
+    plt.ylabel("Frequency")
+    plt.title("Error in area fraction (vf mean: %.3f, sigma: %.3f)"
+              % (volfrac.mean(), volfrac.std()))
+    plt.legend()
+    plt.savefig(os.path.join(folder, "error_hist.png"))
+    plt.show()
 
 
-def findAreaFrac(img,CropScale=[10,530,220,740],thresh=205):
-	
-	img = img.convert("L")
-	img = np.asarray(img)
-	img=img[CropScale[0]:CropScale[1],CropScale[2]:CropScale[3]]
-	img = 1*(img<thresh)
-	#pylab.imshow(img,cmap=pylab.cm.gray, interpolation='nearest')
-	#pylab.show()
-	img=ndimage.binary_fill_holes(img,structure=np.ones((5,5))).astype(int)
-	#pylab.imshow(img,cmap=pylab.cm.gray, interpolation='nearest')
-	return np.sum(img)/float(np.size(img))
-
-
-
-areafrac=[]
-volfrac = [float(line.strip()) for line in open("volfrac", 'r')]
-n=len(volfrac)
-n=50
-for i in range(n):
-	
-	name = "img"+str(i)
-	image = Image.open(name)
-	areafrac.append(findAreaFrac(image))
-	print(str(100*i/float(n)) + "%")
-
-error = [100*abs(volfrac[i]-areafrac[i])/float(volfrac[i]) for i in range(len(areafrac))]
-print("100%")
-print("Operation complete.") 
-
-va=0
-aa=0
-for i in range(len(areafrac)):
-	aa += areafrac[i]
-	va += volfrac[i]
-AvE=abs(((va-aa)/float(len(areafrac))) - (va/float(len(areafrac))))/(va/float(len(areafrac)))
-
-
-
-mean = sum(volfrac)/float(len(volfrac))
-std = 0
-for vol in volfrac:
-	std += (vol - mean)**2
-std = (std/float(len(volfrac)))**(1/2)
-
-pylab.hist(error,bins=20)
-pylab.xlabel("% error")
-pylab.ylabel("Frequency")
-pylab.title("Error in area fraction (with vf mean: {0}, sigma: {1})".format("{0:.3f}".format(mean),std)) 
-pylab.legend(["Average Error: "+str("{0:.2f}".format(AvE))+"%"])
-
-
-pylab.show()
-		
-		
-		
-		
-		
+if __name__ == "__main__":
+    main()
